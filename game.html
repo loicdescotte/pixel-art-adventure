@@ -63,7 +63,7 @@ const images = {};
 const IMG_NAMES = [
   'floor','brick_wall','door_closed','door_open',
   'chest_closed','chest_open','key','fireball',
-  'pit','fairy','enemy','enemy_walk',
+  'pit','fairy','block','enemy','enemy_walk',
   'down_idle','down_walk1','down_walk2',
   'up_idle','up_walk1','up_walk2',
   'left_idle','left_walk1','left_walk2',
@@ -158,7 +158,8 @@ function makeRoomStates() {
         { x:8*TILE+32, y:3*TILE+32, hp:3, maxHp:3, alive:true, frame:0, animTimer:0, dirX:-0.8, dirY:0.6  },
         { x:9*TILE+32, y:8*TILE+32, hp:3, maxHp:3, alive:true, frame:0, animTimer:0, dirX:0.5,  dirY:-1   },
       ] },
-    { fairyUsed: false, chestOpen: false },
+    { fairyUsed: false, chestOpen: false, solved: false, hintShown: false,
+      blocks: [ {col:2, row:2}, {col:9, row:7} ] },
   ];
 }
 let roomStates = makeRoomStates();
@@ -206,6 +207,7 @@ function canWalk(px, py) {
       if (state.room===0 && !roomStates[0].doorOpen) return false;
       if (state.room===1 && r===ROWS-1 && (!roomEnemiesAllDead(1) || !state.hasKey)) return false;
     }
+    if (state.room===2 && getBlockAt(c, r)) return false;
   }
   return true;
 }
@@ -215,6 +217,35 @@ function canWalkEnemy(px, py) {
     .every(([cx,cy]) => { const t=tileAt(cx,cy); return t===0; });
 }
 function dist(a,b) { return Math.hypot(a.x-b.x, a.y-b.y); }
+
+function getBlockAt(col, row) {
+  if (state.room !== 2) return null;
+  return (roomStates[2].blocks || []).find(b => b.col===col && b.row===row) ?? null;
+}
+function getPushableBlock(px, py) {
+  const m = 12;
+  for (const [cx,cy] of [[px-m,py-m],[px+m,py-m],[px-m,py+m],[px+m,py+m]]) {
+    const b = getBlockAt(Math.floor(cx/TILE), Math.floor(cy/TILE));
+    if (b) return b;
+  }
+  return null;
+}
+function tryPushBlock(b, dirX, dirY) {
+  const fs = roomStates[2];
+  if (fs.solved) return false;
+  const nCol = b.col + dirX, nRow = b.row + dirY;
+  if (nRow < 0 || nRow >= ROWS || nCol < 0 || nCol >= COLS) return false;
+  if (ROOM_LAYOUTS[2][nRow][nCol] !== 0) return false;
+  if (getBlockAt(nCol, nRow)) return false;
+  if (!fs.fairyUsed && nCol === 6 && nRow === 5) return false;
+  b.col = nCol; b.row = nRow;
+  if (Math.abs(fs.blocks[0].col-fs.blocks[1].col)+Math.abs(fs.blocks[0].row-fs.blocks[1].row) === 1) {
+    fs.solved = true;
+    showMessage("Enigme resolue ! Le coffre est apparu !");
+    playSound('chest');
+  }
+  return true;
+}
 function showMessage(msg) { state.message=msg; state.messageTimer=130; }
 function transitionRoom(newRoom, spawnX, spawnY, dir) {
   state.room = newRoom; state.fireballs = []; state.flash = 15;
@@ -244,9 +275,19 @@ function update() {
   if (keys['ArrowDown'] ||keys['s'])            { dy= SPEED; p.dir='down';  p.moving=true; }
   if (keys['ArrowLeft'] ||keys['q']||keys['a']) { dx=-SPEED; p.dir='left';  p.moving=true; }
   if (keys['ArrowRight']||keys['d'])            { dx= SPEED; p.dir='right'; p.moving=true; }
-  if (dx&&dy) { dx*=0.707; dy*=0.707; }
-  if (canWalk(p.x+dx, p.y)) p.x+=dx;
-  if (canWalk(p.x, p.y+dy)) p.y+=dy;
+  const isDiag = !!(dx && dy);
+  if (isDiag) { dx*=0.707; dy*=0.707; }
+  const newX = p.x+dx, newY = p.y+dy;
+  if (canWalk(newX, p.y)) p.x = newX;
+  else if (state.room===2 && !isDiag && dx) {
+    const b = getPushableBlock(newX, p.y);
+    if (b && tryPushBlock(b, dx>0?1:-1, 0) && canWalk(newX, p.y)) p.x = newX;
+  }
+  if (canWalk(p.x, newY)) p.y = newY;
+  else if (state.room===2 && !isDiag && dy) {
+    const b = getPushableBlock(p.x, newY);
+    if (b && tryPushBlock(b, 0, dy>0?1:-1) && canWalk(p.x, newY)) p.y = newY;
+  }
 
   // Animation
   if (p.moving) { p.animTimer++; if (p.animTimer>10) { p.frame=(p.frame+1)%2; p.animTimer=0; } }
@@ -283,8 +324,9 @@ function update() {
     // Retour salle 2
     if (p.x < 16) transitionRoom(1, COLS*TILE-TILE-32, 4*TILE+32, 'left');
     const fs = roomStates[2];
-    // Coffre (col=9, row=2)
-    if (!fs.chestOpen && dist(p,{x:9*TILE+32,y:2*TILE+32})<TILE) {
+    if (!fs.hintShown) { fs.hintShown=true; showMessage("Poussez les blocs pour qu'ils se touchent !"); }
+    // Coffre visible uniquement après résolution de l'énigme
+    if (fs.solved && !fs.chestOpen && dist(p,{x:9*TILE+32,y:2*TILE+32})<TILE) {
       fs.chestOpen=true; state.hasKey=true; showMessage('Cle trouvee !'); playSound('chest');
     }
     // Fée
@@ -355,13 +397,20 @@ function draw() {
     }
   }
 
-  // Salle 3: coffre + fée
+  // Salle 3: blocs, coffre + fée
   if (state.room===2) {
     const fs=roomStates[2];
-    ctx.drawImage(fs.chestOpen?images.chest_open:images.chest_closed, 9*TILE, 2*TILE, TILE, TILE);
-    if (!fs.chestOpen) {
-      const bob=Math.sin(Date.now()/300)*3;
-      ctx.globalAlpha=0.7; ctx.drawImage(images.key, 9*TILE+16, 2*TILE-16+bob, 32, 32); ctx.globalAlpha=1;
+    // Blocs poussables
+    for (const b of (fs.blocks || [])) {
+      ctx.drawImage(images.block, b.col*TILE, b.row*TILE, TILE, TILE);
+    }
+    // Coffre uniquement si énigme résolue
+    if (fs.solved) {
+      ctx.drawImage(fs.chestOpen?images.chest_open:images.chest_closed, 9*TILE, 2*TILE, TILE, TILE);
+      if (!fs.chestOpen) {
+        const bob=Math.sin(Date.now()/300)*3;
+        ctx.globalAlpha=0.7; ctx.drawImage(images.key, 9*TILE+16, 2*TILE-16+bob, 32, 32); ctx.globalAlpha=1;
+      }
     }
   }
   if (state.room===2 && !roomStates[2].fairyUsed) {
