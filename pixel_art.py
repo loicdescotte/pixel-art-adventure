@@ -40,7 +40,7 @@ for y, row in enumerate(char_data):
                 for dx in range(SCALE):
                     img_char.putpixel((x * SCALE + dx, y * SCALE + dy), rgba)
 
-img_char.save("/Users/loicdescotte/dev/ai/character.png")
+img_char.save("./character.png")
 print("character.png créé (64x64)")
 
 # === 2. Bloc de mur en briques (16x16) ===
@@ -76,5 +76,5 @@ for y, row in enumerate(brick_data):
             for dx in range(SCALE):
                 img_brick.putpixel((x * SCALE + dx, y * SCALE + dy), rgba)
 
-img_brick.save("/Users/loicdescotte/dev/ai/brick_wall.png")
+img_brick.save("./brick_wall.png")
 print("brick_wall.png créé (64x64)")

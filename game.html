@@ -35,7 +35,7 @@ const ROOM_LAYOUTS = [
    [1,0,0,0,0,0,0,0,0,0,0,1],
    [1,1,1,1,1,2,2,1,1,1,1,1]],
   // Salle 2: trous + ennemis
-  [[1,1,1,1,1,1,1,1,1,1,1,1],
+  [[1,1,1,1,1,2,2,1,1,1,1,1],
    [1,0,0,0,0,0,0,0,0,0,0,1],
    [1,0,3,3,3,0,0,0,0,0,0,1],
    [1,0,3,3,3,0,0,0,0,0,0,1],
@@ -173,11 +173,12 @@ const state = {
   won: false, gameOver: false,
   message: '', messageTimer: 0,
   flash: 0,
+  falling: false, fallTimer: 0, fallStartX: 0, fallStartY: 0, fallTargetX: 0, fallTargetY: 0,
 };
 
 function restart() {
   roomStates = makeRoomStates();
-  Object.assign(state, { room:0, hasKey:false, fireballs:[], won:false, gameOver:false, message:'', messageTimer:0, flash:0 });
+  Object.assign(state, { room:0, hasKey:false, fireballs:[], won:false, gameOver:false, message:'', messageTimer:0, flash:0, falling:false, fallTimer:0, fallStartX:0, fallStartY:0, fallTargetX:0, fallTargetY:0 });
   Object.assign(state.player, { x:5*TILE+32, y:2*TILE+32, dir:'down', frame:0, animTimer:0, moving:false, hp:5, maxHp:5, invTimer:0 });
 }
 
@@ -268,6 +269,11 @@ function shoot() {
 const SPEED = 3;
 function update() {
   if (state.won||state.gameOver) return;
+  if (state.falling) {
+    state.fallTimer++;
+    if (state.fallTimer >= 90) { state.falling=false; state.gameOver=true; }
+    return;
+  }
   if (state.flash>0) state.flash--;
   const p = state.player;
   let dx=0, dy=0; p.moving=false;
@@ -294,8 +300,12 @@ function update() {
   else { p.frame=0; p.animTimer=0; }
 
   // Pit death
-  if (tileAt(p.x, p.y)===3) {
-    state.gameOver=true; playSound('fall'); showMessage('Vous etes tombe dans le trou !'); return;
+  if (tileAt(p.x, p.y)===3 && !state.falling) {
+    state.falling=true; state.fallTimer=0;
+    state.fallStartX=p.x; state.fallStartY=p.y;
+    state.fallTargetX=Math.floor(p.x/TILE)*TILE+TILE/2;
+    state.fallTargetY=Math.floor(p.y/TILE)*TILE+TILE/2;
+    playSound('fall'); showMessage('Vous etes tombe dans le trou !'); return;
   }
 
   // Room transitions
@@ -308,6 +318,8 @@ function update() {
     if (p.y > ROWS*TILE-16 && cs.doorOpen) transitionRoom(1, 5*TILE+32, TILE+32, 'down');
 
   } else if (state.room===1) {
+    // Sortie haut → retour salle 1
+    if (p.y < 16) transitionRoom(0, 5*TILE+32, ROWS*TILE-TILE-32, 'up');
     // Sortie droite → salle 3 (fée)
     if (p.x > COLS*TILE-16) transitionRoom(2, TILE+32, 4*TILE+32, 'right');
     // Sortie bas → victoire (tous ennemis morts + clé)
@@ -440,7 +452,20 @@ function draw() {
   const p=state.player;
   const spr=(p.moving?p.dir+'_walk'+(p.frame+1):p.dir+'_idle');
   if (p.invTimer>0 && Math.floor(p.invTimer/4)%2===0) ctx.globalAlpha=0.3;
-  ctx.drawImage(images[spr], p.x-TILE/2, p.y-TILE/2, TILE, TILE);
+  if (state.falling) {
+    const progress = Math.min(state.fallTimer / 80, 1);
+    const zoom = 1 - 0.95 * progress;
+    const shake = (Math.random() - 0.5) * 10 * Math.max(0, 0.5 - progress);
+    const drawX = state.fallStartX + (state.fallTargetX - state.fallStartX) * progress;
+    const drawY = state.fallStartY + (state.fallTargetY - state.fallStartY) * progress;
+    ctx.save();
+    ctx.translate(drawX + shake, drawY + shake * 0.5);
+    ctx.scale(zoom, zoom);
+    ctx.drawImage(images[spr], -TILE/2, -TILE/2, TILE, TILE);
+    ctx.restore();
+  } else {
+    ctx.drawImage(images[spr], p.x-TILE/2, p.y-TILE/2, TILE, TILE);
+  }
   ctx.globalAlpha=1;
 
   // Barre HP joueur
