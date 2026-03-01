@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>Dungeon Escape</title>
+<style>
+  body { margin:0; background:#111; display:flex; justify-content:center; align-items:center; height:100vh; flex-direction:column; }
+  canvas { image-rendering:pixelated; image-rendering:crisp-edges; border:2px solid #444; }
+  #ui { color:#ccc; font-family:monospace; font-size:14px; margin-top:8px; text-align:center; }
+  #instructions { color:#666; font-family:monospace; font-size:12px; margin-top:4px; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="ui"></div>
+<div id="instructions">Fleches: deplacer | Espace: boule de feu | R: recommencer</div>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const ui = document.getElementById('ui');
+const TILE = 64, COLS = 12, ROWS = 10;
+canvas.width = COLS * TILE; canvas.height = ROWS * TILE;
+
+// 0=floor 1=wall 2=door 3=pit
+const ROOM_LAYOUTS = [
+  // Salle 1: départ
+  [[1,1,1,1,1,1,1,1,1,1,1,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,1,1,1,1,2,2,1,1,1,1,1]],
+  // Salle 2: trous + ennemis
+  [[1,1,1,1,1,1,1,1,1,1,1,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,0,3,3,3,0,0,0,0,0,0,1],
+   [1,0,3,3,3,0,0,0,0,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,2],
+   [1,0,0,0,0,0,0,0,0,0,0,2],
+   [1,0,0,0,0,0,3,3,3,0,0,1],
+   [1,0,0,0,0,0,3,3,3,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,1,1,1,1,2,2,1,1,1,1,1]],
+  // Salle 3: fée
+  [[1,1,1,1,1,1,1,1,1,1,1,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [2,0,0,0,0,0,0,0,0,0,0,1],
+   [2,0,0,0,0,0,0,0,0,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,0,0,0,0,0,0,0,0,0,0,1],
+   [1,1,1,1,1,1,1,1,1,1,1,1]],
+];
+
+// Images
+const images = {};
+const IMG_NAMES = [
+  'floor','brick_wall','door_closed','door_open',
+  'chest_closed','chest_open','key','fireball',
+  'pit','fairy','enemy','enemy_walk',
+  'down_idle','down_walk1','down_walk2',
+  'up_idle','up_walk1','up_walk2',
+  'left_idle','left_walk1','left_walk2',
+  'right_idle','right_walk1','right_walk2',
+];
+function loadImages() {
+  let n = 0;
+  return new Promise(res => {
+    IMG_NAMES.forEach(name => {
+      const img = new Image();
+      img.src = (name === 'brick_wall' ? '' : 'sprites/') + name + '.png';
+      img.onload = img.onerror = () => { if (++n === IMG_NAMES.length) res(); };
+      images[name] = img;
+    });
+  });
+}
+
+// Audio
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playSound(type) {
+  const now = audioCtx.currentTime;
+  const g = audioCtx.createGain(); g.connect(audioCtx.destination);
+  const osc = () => { const o = audioCtx.createOscillator(); return o; };
+  if (type === 'fireball') {
+    const o = osc(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(600, now); o.frequency.exponentialRampToValueAtTime(150, now+0.15);
+    g.gain.setValueAtTime(0.15, now); g.gain.exponentialRampToValueAtTime(0.001, now+0.18);
+    o.connect(g); o.start(now); o.stop(now+0.18);
+  } else if (type === 'chest') {
+    [523,659,784,1047].forEach((f,i) => {
+      const o = osc(), gg = audioCtx.createGain(); o.type='square';
+      o.frequency.setValueAtTime(f, now+i*0.1);
+      gg.gain.setValueAtTime(0.12, now+i*0.1); gg.gain.exponentialRampToValueAtTime(0.001, now+i*0.1+0.25);
+      o.connect(gg); gg.connect(audioCtx.destination); o.start(now+i*0.1); o.stop(now+i*0.1+0.25);
+    });
+  } else if (type === 'door') {
+    const o = osc(); o.type='triangle';
+    o.frequency.setValueAtTime(120, now); o.frequency.linearRampToValueAtTime(80, now+0.3);
+    g.gain.setValueAtTime(0.15, now); g.gain.exponentialRampToValueAtTime(0.001, now+0.35);
+    o.connect(g); o.start(now); o.stop(now+0.35);
+  } else if (type === 'hit') {
+    const o = osc(); o.type='sine';
+    o.frequency.setValueAtTime(200, now); o.frequency.exponentialRampToValueAtTime(60, now+0.12);
+    g.gain.setValueAtTime(0.2, now); g.gain.exponentialRampToValueAtTime(0.001, now+0.15);
+    o.connect(g); o.start(now); o.stop(now+0.15);
+  } else if (type === 'kill') {
+    const o = osc(); o.type='sawtooth';
+    o.frequency.setValueAtTime(400, now); o.frequency.exponentialRampToValueAtTime(50, now+0.4);
+    g.gain.setValueAtTime(0.15, now); g.gain.exponentialRampToValueAtTime(0.001, now+0.4);
+    o.connect(g); o.start(now); o.stop(now+0.4);
+  } else if (type === 'player_hurt') {
+    const o = osc(); o.type='square';
+    o.frequency.setValueAtTime(150, now); o.frequency.linearRampToValueAtTime(80, now+0.15);
+    g.gain.setValueAtTime(0.18, now); g.gain.exponentialRampToValueAtTime(0.001, now+0.2);
+    o.connect(g); o.start(now); o.stop(now+0.2);
+  } else if (type === 'fall') {
+    const o = osc(); o.type='sine';
+    o.frequency.setValueAtTime(300, now); o.frequency.exponentialRampToValueAtTime(40, now+0.6);
+    g.gain.setValueAtTime(0.2, now); g.gain.exponentialRampToValueAtTime(0.001, now+0.6);
+    o.connect(g); o.start(now); o.stop(now+0.6);
+  } else if (type === 'heal') {
+    [523,784,1047,1319].forEach((f,i) => {
+      const o = osc(), gg = audioCtx.createGain(); o.type='triangle';
+      o.frequency.setValueAtTime(f, now+i*0.08);
+      gg.gain.setValueAtTime(0.1, now+i*0.08); gg.gain.exponentialRampToValueAtTime(0.001, now+i*0.08+0.2);
+      o.connect(gg); gg.connect(audioCtx.destination); o.start(now+i*0.08); o.stop(now+i*0.08+0.2);
+    });
+  } else if (type === 'game_over') {
+    [392,330,262,196].forEach((f,i) => {
+      const o = osc(), gg = audioCtx.createGain(); o.type='square';
+      o.frequency.setValueAtTime(f, now+i*0.25);
+      gg.gain.setValueAtTime(0.12, now+i*0.25); gg.gain.exponentialRampToValueAtTime(0.001, now+i*0.25+0.4);
+      o.connect(gg); gg.connect(audioCtx.destination); o.start(now+i*0.25); o.stop(now+i*0.25+0.4);
+    });
+  } else if (type === 'win') {
+    [523,659,784,1047,784,1047].forEach((f,i) => {
+      const o = osc(), gg = audioCtx.createGain(); o.type='square';
+      o.frequency.setValueAtTime(f, now+i*0.15);
+      gg.gain.setValueAtTime(0.12, now+i*0.15); gg.gain.exponentialRampToValueAtTime(0.001, now+i*0.15+0.3);
+      o.connect(gg); gg.connect(audioCtx.destination); o.start(now+i*0.15); o.stop(now+i*0.15+0.3);
+    });
+  }
+}
+
+// Per-room mutable state
+function makeRoomStates() {
+  return [
+    { enemies: [{ x:3*TILE+32, y:6*TILE+32, hp:3, maxHp:3, alive:true, frame:0, animTimer:0, dirX:1, dirY:0.5 }],
+      doorOpen: false },
+    { enemies: [
+        { x:2*TILE+32, y:5*TILE+32, hp:3, maxHp:3, alive:true, frame:0, animTimer:0, dirX:1,    dirY:0.5  },
+        { x:8*TILE+32, y:3*TILE+32, hp:3, maxHp:3, alive:true, frame:0, animTimer:0, dirX:-0.8, dirY:0.6  },
+        { x:9*TILE+32, y:8*TILE+32, hp:3, maxHp:3, alive:true, frame:0, animTimer:0, dirX:0.5,  dirY:-1   },
+      ] },
+    { fairyUsed: false, chestOpen: false },
+  ];
+}
+let roomStates = makeRoomStates();
+
+// Global state
+const state = {
+  room: 0,
+  player: { x:5*TILE+32, y:2*TILE+32, dir:'down', frame:0, animTimer:0, moving:false, hp:5, maxHp:5, invTimer:0 },
+  hasKey: false,
+  fireballs: [],
+  won: false, gameOver: false,
+  message: '', messageTimer: 0,
+  flash: 0,
+};
+
+function restart() {
+  roomStates = makeRoomStates();
+  Object.assign(state, { room:0, hasKey:false, fireballs:[], won:false, gameOver:false, message:'', messageTimer:0, flash:0 });
+  Object.assign(state.player, { x:5*TILE+32, y:2*TILE+32, dir:'down', frame:0, animTimer:0, moving:false, hp:5, maxHp:5, invTimer:0 });
+}
+
+// Input
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if ((e.key==='r'||e.key==='R') && (state.gameOver||state.won)) restart();
+  e.preventDefault();
+});
+window.addEventListener('keyup', e => { keys[e.key] = false; });
+
+// Helpers
+function tileAt(px, py) {
+  const c = Math.floor(px/TILE), r = Math.floor(py/TILE);
+  if (r<0||r>=ROWS||c<0||c>=COLS) return 1;
+  return ROOM_LAYOUTS[state.room][r][c];
+}
+function roomEnemiesAllDead(ri) { return roomStates[ri].enemies.every(e => !e.alive); }
+function canWalk(px, py) {
+  const m = 12;
+  for (const [cx,cy] of [[px-m,py-m],[px+m,py-m],[px-m,py+m],[px+m,py+m]]) {
+    const r = Math.floor(cy/TILE), c = Math.floor(cx/TILE);
+    const t = tileAt(cx, cy);
+    if (t===1) return false;
+    if (t===2) {
+      if (state.room===0 && !roomStates[0].doorOpen) return false;
+      if (state.room===1 && r===ROWS-1 && (!roomEnemiesAllDead(1) || !state.hasKey)) return false;
+    }
+  }
+  return true;
+}
+function canWalkEnemy(px, py) {
+  const m = 16;
+  return [[px-m,py-m],[px+m,py-m],[px-m,py+m],[px+m,py+m]]
+    .every(([cx,cy]) => { const t=tileAt(cx,cy); return t===0; });
+}
+function dist(a,b) { return Math.hypot(a.x-b.x, a.y-b.y); }
+function showMessage(msg) { state.message=msg; state.messageTimer=130; }
+function transitionRoom(newRoom, spawnX, spawnY, dir) {
+  state.room = newRoom; state.fireballs = []; state.flash = 15;
+  Object.assign(state.player, { x:spawnX, y:spawnY, dir:dir||'down', moving:false });
+}
+
+// Shooting
+let shootCooldown = 0;
+function shoot() {
+  if (shootCooldown>0) return; shootCooldown=15;
+  const p = state.player, spd=5;
+  let dx=0, dy=0;
+  if (p.dir==='up') dy=-spd; else if (p.dir==='down') dy=spd;
+  else if (p.dir==='left') dx=-spd; else dx=spd;
+  state.fireballs.push({ x:p.x, y:p.y, dx, dy, life:60 });
+  playSound('fireball');
+}
+
+// Update
+const SPEED = 3;
+function update() {
+  if (state.won||state.gameOver) return;
+  if (state.flash>0) state.flash--;
+  const p = state.player;
+  let dx=0, dy=0; p.moving=false;
+  if (keys['ArrowUp']  ||keys['z']||keys['w']) { dy=-SPEED; p.dir='up';    p.moving=true; }
+  if (keys['ArrowDown'] ||keys['s'])            { dy= SPEED; p.dir='down';  p.moving=true; }
+  if (keys['ArrowLeft'] ||keys['q']||keys['a']) { dx=-SPEED; p.dir='left';  p.moving=true; }
+  if (keys['ArrowRight']||keys['d'])            { dx= SPEED; p.dir='right'; p.moving=true; }
+  if (dx&&dy) { dx*=0.707; dy*=0.707; }
+  if (canWalk(p.x+dx, p.y)) p.x+=dx;
+  if (canWalk(p.x, p.y+dy)) p.y+=dy;
+
+  // Animation
+  if (p.moving) { p.animTimer++; if (p.animTimer>10) { p.frame=(p.frame+1)%2; p.animTimer=0; } }
+  else { p.frame=0; p.animTimer=0; }
+
+  // Pit death
+  if (tileAt(p.x, p.y)===3) {
+    state.gameOver=true; playSound('fall'); showMessage('Vous etes tombe dans le trou !'); return;
+  }
+
+  // Room transitions
+  if (state.room===0) {
+    const cs = roomStates[0];
+    // Porte s'ouvre en tuant le slime
+    if (!cs.doorOpen && roomEnemiesAllDead(0)) {
+      cs.doorOpen=true; showMessage('Slime vaincu ! Porte ouverte !'); playSound('door');
+    }
+    if (p.y > ROWS*TILE-16 && cs.doorOpen) transitionRoom(1, 5*TILE+32, TILE+32, 'down');
+
+  } else if (state.room===1) {
+    // Sortie droite → salle 3 (fée)
+    if (p.x > COLS*TILE-16) transitionRoom(2, TILE+32, 4*TILE+32, 'right');
+    // Sortie bas → victoire (tous ennemis morts + clé)
+    if (p.y > ROWS*TILE-16 && roomEnemiesAllDead(1) && state.hasKey) {
+      state.won=true; showMessage('Vous avez echappe du donjon !'); playSound('win');
+    }
+    // Messages de blocage (seuil bas pour être dans la zone visible)
+    if (p.y > 7*TILE) {
+      if (!roomEnemiesAllDead(1)) showMessage('Eliminez tous les slimes !');
+      else if (!state.hasKey) showMessage('Trouvez la cle chez la fee !');
+    }
+
+  } else if (state.room===2) {
+    // Retour salle 2
+    if (p.x < 16) transitionRoom(1, COLS*TILE-TILE-32, 4*TILE+32, 'left');
+    const fs = roomStates[2];
+    // Coffre (col=9, row=2)
+    if (!fs.chestOpen && dist(p,{x:9*TILE+32,y:2*TILE+32})<TILE) {
+      fs.chestOpen=true; state.hasKey=true; showMessage('Cle trouvee !'); playSound('chest');
+    }
+    // Fée
+    if (!fs.fairyUsed && dist(p,{x:6*TILE+32,y:5*TILE+32})<TILE) {
+      fs.fairyUsed=true; p.hp=p.maxHp; showMessage('La fee vous soigne ! PV restaures !'); playSound('heal');
+    }
+  }
+
+  // Shoot
+  if (keys[' ']) shoot();
+  if (shootCooldown>0) shootCooldown--;
+
+  // Fireballs
+  const enemies = roomStates[state.room].enemies || [];
+  for (let i=state.fireballs.length-1; i>=0; i--) {
+    const fb=state.fireballs[i]; fb.x+=fb.dx; fb.y+=fb.dy; fb.life--;
+    const t=tileAt(fb.x,fb.y);
+    if (fb.life<=0||t===1||(t===2&&state.room===0&&!roomStates[0].doorOpen)) {
+      state.fireballs.splice(i,1); continue;
+    }
+    for (const e of enemies) {
+      if (e.alive && dist(fb,e)<TILE*0.6) {
+        e.hp--; state.fireballs.splice(i,1);
+        e.hp<=0 ? (e.alive=false, playSound('kill')) : playSound('hit');
+        break;
+      }
+    }
+  }
+
+  // Enemies AI
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    e.animTimer++; if (e.animTimer>15) { e.frame=(e.frame+1)%2; e.animTimer=0; }
+    const spd=1.5;
+    if (!canWalkEnemy(e.x+e.dirX*spd, e.y)) e.dirX*=-1;
+    if (!canWalkEnemy(e.x, e.y+e.dirY*spd)) e.dirY*=-1;
+    e.x+=e.dirX*spd; e.y+=e.dirY*spd;
+    // Dégâts au contact
+    if (dist(p,e)<TILE*0.6 && p.invTimer<=0) {
+      p.hp--; p.invTimer=60; playSound('player_hurt');
+      const ang=Math.atan2(p.y-e.y, p.x-e.x);
+      p.x+=Math.cos(ang)*20; p.y+=Math.sin(ang)*20;
+      if (p.hp<=0) { state.gameOver=true; showMessage('Game Over !'); playSound('game_over'); }
+    }
+  }
+
+  if (p.invTimer>0) p.invTimer--;
+  if (state.messageTimer>0) state.messageTimer--;
+}
+
+// Draw
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const layout = ROOM_LAYOUTS[state.room];
+
+  // Tiles
+  for (let r=0;r<ROWS;r++) for (let c=0;c<COLS;c++) {
+    const x=c*TILE, y=r*TILE, t=layout[r][c];
+    ctx.drawImage(images.floor, x, y, TILE, TILE);
+    if (t===1) ctx.drawImage(images.brick_wall, x, y, TILE, TILE);
+    else if (t===3) ctx.drawImage(images.pit, x, y, TILE, TILE);
+    else if (t===2) {
+      let open=false;
+      if (state.room===0) open=roomStates[0].doorOpen;
+      else if (state.room===1) open=(r===ROWS-1) ? (roomEnemiesAllDead(1) && state.hasKey) : true;
+      else open=true;
+      ctx.drawImage(open?images.door_open:images.door_closed, x, y, TILE, TILE);
+    }
+  }
+
+  // Salle 3: coffre + fée
+  if (state.room===2) {
+    const fs=roomStates[2];
+    ctx.drawImage(fs.chestOpen?images.chest_open:images.chest_closed, 9*TILE, 2*TILE, TILE, TILE);
+    if (!fs.chestOpen) {
+      const bob=Math.sin(Date.now()/300)*3;
+      ctx.globalAlpha=0.7; ctx.drawImage(images.key, 9*TILE+16, 2*TILE-16+bob, 32, 32); ctx.globalAlpha=1;
+    }
+  }
+  if (state.room===2 && !roomStates[2].fairyUsed) {
+    const bob=Math.sin(Date.now()/400)*4;
+    ctx.drawImage(images.fairy, 6*TILE, 5*TILE-bob, TILE, TILE);
+    // Aura
+    ctx.globalAlpha=0.2+0.1*Math.sin(Date.now()/300);
+    ctx.fillStyle='#aaffcc';
+    ctx.beginPath(); ctx.arc(6*TILE+32, 5*TILE+32, 36, 0, Math.PI*2); ctx.fill();
+    ctx.globalAlpha=1;
+  }
+
+  // Ennemis de la salle courante
+  const enemies = roomStates[state.room].enemies || [];
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    ctx.drawImage(e.frame===0?images.enemy:images.enemy_walk, e.x-TILE/2, e.y-TILE/2, TILE, TILE);
+    const bw=TILE*0.7, bx=e.x-bw/2, by=e.y-TILE/2-8;
+    ctx.fillStyle='#333'; ctx.fillRect(bx, by, bw, 4);
+    ctx.fillStyle=e.hp>1?'#4c4':'#c44'; ctx.fillRect(bx, by, bw*(e.hp/e.maxHp), 4);
+  }
+
+  // Boules de feu
+  for (const fb of state.fireballs) ctx.drawImage(images.fireball, fb.x-16, fb.y-16, 32, 32);
+
+  // Joueur
+  const p=state.player;
+  const spr=(p.moving?p.dir+'_walk'+(p.frame+1):p.dir+'_idle');
+  if (p.invTimer>0 && Math.floor(p.invTimer/4)%2===0) ctx.globalAlpha=0.3;
+  ctx.drawImage(images[spr], p.x-TILE/2, p.y-TILE/2, TILE, TILE);
+  ctx.globalAlpha=1;
+
+  // Barre HP joueur
+  const hx=10, hy=10, hw=160, hh=16;
+  ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(hx-2, hy-2, hw+4, hh+4);
+  ctx.fillStyle='#333'; ctx.fillRect(hx, hy, hw, hh);
+  const r=p.hp/p.maxHp;
+  ctx.fillStyle=r>0.5?'#4c4':r>0.25?'#ca4':'#c44';
+  ctx.fillRect(hx, hy, hw*r, hh);
+  ctx.strokeStyle='#aaa'; ctx.lineWidth=1; ctx.strokeRect(hx, hy, hw, hh);
+  ctx.fillStyle='#fff'; ctx.font='bold 12px monospace'; ctx.textAlign='left';
+  ctx.fillText('PV '+p.hp+'/'+p.maxHp, hx+5, hy+12);
+
+  // Indicateur de salle
+  ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(canvas.width-120, 8, 112, 22);
+  ctx.fillStyle='#aaa'; ctx.font='12px monospace'; ctx.textAlign='right';
+  const roomNames=['Salle 1','Salle 2 - Danger !','Salle 3 - Sanctuaire'];
+  ctx.fillText(roomNames[state.room], canvas.width-12, 23);
+
+  // Flash de transition
+  if (state.flash>0) {
+    ctx.fillStyle=`rgba(255,255,255,${state.flash/15*0.5})`;
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+  }
+
+  // Message
+  if (state.messageTimer>0) {
+    ctx.fillStyle='rgba(0,0,0,0.7)'; ctx.fillRect(0, canvas.height/2-25, canvas.width, 50);
+    ctx.fillStyle='#FFD700'; ctx.font='bold 20px monospace'; ctx.textAlign='center';
+    ctx.fillText(state.message, canvas.width/2, canvas.height/2+7);
+  }
+
+  // Game Over
+  if (state.gameOver) {
+    ctx.fillStyle='rgba(80,0,0,0.8)'; ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle='#c44'; ctx.font='bold 36px monospace'; ctx.textAlign='center';
+    ctx.fillText('GAME OVER', canvas.width/2, canvas.height/2-15);
+    ctx.font='18px monospace'; ctx.fillStyle='#ccc';
+    ctx.fillText('Appuyez sur R pour recommencer', canvas.width/2, canvas.height/2+25);
+  }
+
+  // Victoire
+  if (state.won) {
+    ctx.fillStyle='rgba(0,0,0,0.8)'; ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle='#FFD700'; ctx.font='bold 32px monospace'; ctx.textAlign='center';
+    ctx.fillText('VICTOIRE !', canvas.width/2, canvas.height/2-20);
+    ctx.font='18px monospace'; ctx.fillStyle='#ccc';
+    ctx.fillText('Vous avez echappe du donjon !', canvas.width/2, canvas.height/2+15);
+    ctx.fillText('Appuyez sur R pour rejouer', canvas.width/2, canvas.height/2+45);
+  }
+
+  // HUD bas
+  const r1dead=roomEnemiesAllDead(1);
+  ui.textContent = 'PV: '+p.hp+'/'+p.maxHp
+    +' | Cle: '+(state.hasKey?'✓ oui':'non (salle 3)')
+    +' | Salle 1: '+(roomEnemiesAllDead(0)?'libre':'slime vivant')
+    +' | Salle 2: '+(r1dead?'libre':roomStates[1].enemies.filter(e=>e.alive).length+' slimes')
+    +' | Sortie: '+(!r1dead?'fermee (slimes)':!state.hasKey?'fermee (cle)':'ouverte');
+}
+
+function gameLoop() { update(); draw(); requestAnimationFrame(gameLoop); }
+loadImages().then(gameLoop);
+</script>
+</body>
+</html>
