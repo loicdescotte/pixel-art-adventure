@@ -217,7 +217,7 @@ right_walk2 = mirror(left_walk2)
 # =============================================
 # Sauvegarder chaque frame individuellement
 # =============================================
-base = "/Users/loicdescotte/dev/ai/sprites"
+base = "./sprites"
 
 import os
 os.makedirs(base, exist_ok=True)

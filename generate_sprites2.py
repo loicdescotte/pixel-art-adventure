@@ -2,7 +2,7 @@ from PIL import Image
 import os
 
 SCALE = 4
-base = "/Users/loicdescotte/dev/ai/sprites"
+base = "./sprites"
 T = None
 
 def make_image(data, filename):

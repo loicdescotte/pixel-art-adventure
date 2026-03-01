@@ -2,7 +2,7 @@ from PIL import Image
 import os
 
 SCALE = 4
-base = "/Users/loicdescotte/dev/ai/sprites"
+base = "./sprites"
 os.makedirs(base, exist_ok=True)
 
 T = None
