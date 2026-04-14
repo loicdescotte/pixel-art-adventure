@@ -159,6 +159,8 @@ function makeRoomStates() {
         { x:9*TILE+32, y:8*TILE+32, hp:3, maxHp:3, alive:true, frame:0, animTimer:0, dirX:0.5,  dirY:-1   },
       ] },
     { fairyUsed: false, chestOpen: false, solved: false, hintShown: false,
+      bossDefeated: false, bossIntroShown: false,
+      boss: { x:7*TILE+32, y:6*TILE+32, hp:8, maxHp:8, alive:true, frame:0, animTimer:0, dirX:1, dirY:0.7 },
       blocks: [ {col:2, row:2}, {col:9, row:7} ] },
   ];
 }
@@ -207,6 +209,7 @@ function canWalk(px, py) {
     if (t===2) {
       if (state.room===0 && !roomStates[0].doorOpen) return false;
       if (state.room===1 && r===ROWS-1 && (!roomEnemiesAllDead(1) || !state.hasKey)) return false;
+      if (state.room===2 && !roomStates[2].bossDefeated) return false;
     }
     if (state.room===2 && getBlockAt(c, r)) return false;
   }
@@ -336,7 +339,33 @@ function update() {
     // Retour salle 2
     if (p.x < 16) transitionRoom(1, COLS*TILE-TILE-32, 4*TILE+32, 'left');
     const fs = roomStates[2];
-    if (!fs.hintShown) { fs.hintShown=true; showMessage("Poussez les blocs pour qu'ils se touchent !"); }
+    // Messages d'intro et d'aide
+    if (!fs.bossIntroShown) { fs.bossIntroShown=true; showMessage("Un boss garde la porte ! Vainquez-le d'abord !"); }
+    else if (fs.bossDefeated && !fs.hintShown) { fs.hintShown=true; showMessage("Poussez les blocs pour qu'ils se touchent !"); }
+    // Message si porte bloquée
+    if (p.x < 3*TILE && !fs.bossDefeated) showMessage('Vainquez le boss pour ouvrir la porte !');
+    // Boss AI
+    if (fs.boss && fs.boss.alive) {
+      const boss = fs.boss;
+      const bossSpd = 1.5 + (1 - boss.hp/boss.maxHp) * 1.5;
+      const angle = Math.atan2(p.y - boss.y, p.x - boss.x);
+      boss.dirX = Math.cos(angle); boss.dirY = Math.sin(angle);
+      if (!canWalkEnemy(boss.x + boss.dirX*bossSpd, boss.y)) boss.dirX *= -1;
+      if (!canWalkEnemy(boss.x, boss.y + boss.dirY*bossSpd)) boss.dirY *= -1;
+      boss.x += boss.dirX*bossSpd; boss.y += boss.dirY*bossSpd;
+      boss.animTimer++; if (boss.animTimer>12) { boss.frame=(boss.frame+1)%2; boss.animTimer=0; }
+      // Dégâts boss (2 PV, portée plus large)
+      if (dist(p, boss) < TILE*0.8 && p.invTimer<=0) {
+        p.hp-=2; p.invTimer=60; playSound('player_hurt');
+        const ang=Math.atan2(p.y-boss.y, p.x-boss.x);
+        p.x+=Math.cos(ang)*24; p.y+=Math.sin(ang)*24;
+        if (p.hp<=0) { state.gameOver=true; showMessage('Game Over !'); playSound('game_over'); }
+      }
+    }
+    // Boss vaincu
+    if (!fs.bossDefeated && fs.boss && !fs.boss.alive) {
+      fs.bossDefeated=true; showMessage("Boss vaincu ! La porte s'ouvre !"); playSound('door');
+    }
     // Coffre visible uniquement après résolution de l'énigme
     if (fs.solved && !fs.chestOpen && dist(p,{x:9*TILE+32,y:2*TILE+32})<TILE) {
       fs.chestOpen=true; state.hasKey=true; showMessage('Cle trouvee !'); playSound('chest');
@@ -359,11 +388,19 @@ function update() {
     if (fb.life<=0||t===1||(t===2&&state.room===0&&!roomStates[0].doorOpen)) {
       state.fireballs.splice(i,1); continue;
     }
+    let fbRemoved = false;
     for (const e of enemies) {
       if (e.alive && dist(fb,e)<TILE*0.6) {
-        e.hp--; state.fireballs.splice(i,1);
+        e.hp--; state.fireballs.splice(i,1); fbRemoved=true;
         e.hp<=0 ? (e.alive=false, playSound('kill')) : playSound('hit');
         break;
+      }
+    }
+    if (!fbRemoved && state.room===2) {
+      const boss = roomStates[2].boss;
+      if (boss && boss.alive && dist(fb,boss)<TILE*0.7) {
+        boss.hp--; state.fireballs.splice(i,1);
+        boss.hp<=0 ? (boss.alive=false, playSound('kill')) : playSound('hit');
       }
     }
   }
@@ -404,7 +441,7 @@ function draw() {
       let open=false;
       if (state.room===0) open=roomStates[0].doorOpen;
       else if (state.room===1) open=(r===ROWS-1) ? (roomEnemiesAllDead(1) && state.hasKey) : true;
-      else open=true;
+      else open=roomStates[2].bossDefeated;
       ctx.drawImage(open?images.door_open:images.door_closed, x, y, TILE, TILE);
     }
   }
@@ -425,6 +462,40 @@ function draw() {
       }
     }
   }
+  // Boss Salle 3
+  if (state.room===2) {
+    const boss = roomStates[2].boss;
+    if (boss && boss.alive) {
+      const bossSize = TILE*1.5;
+      // Aura rouge pulsante
+      ctx.globalAlpha = 0.18 + 0.08*Math.sin(Date.now()/250);
+      ctx.fillStyle = '#ff2200';
+      ctx.beginPath(); ctx.arc(boss.x, boss.y, 52, 0, Math.PI*2); ctx.fill();
+      ctx.globalAlpha = 1;
+      // Sprite agrandi avec teinte rouge
+      ctx.drawImage(boss.frame===0?images.enemy:images.enemy_walk, boss.x-bossSize/2, boss.y-bossSize/2, bossSize, bossSize);
+      // Barre de vie individuelle
+      const bw=bossSize*0.9, bx=boss.x-bw/2, by=boss.y-bossSize/2-14;
+      ctx.fillStyle='#333'; ctx.fillRect(bx, by, bw, 7);
+      const ratio=boss.hp/boss.maxHp;
+      ctx.fillStyle=ratio>0.5?'#c44':'#f80'; ctx.fillRect(bx, by, bw*ratio, 7);
+      ctx.fillStyle='#FFD700'; ctx.font='bold 11px monospace'; ctx.textAlign='center';
+      ctx.fillText('BOSS', boss.x, by-2); ctx.textAlign='left';
+    }
+  }
+  // Grande barre de vie du boss (bas de l'écran)
+  if (state.room===2 && roomStates[2].boss && roomStates[2].boss.alive) {
+    const boss = roomStates[2].boss;
+    const bw=300, bx=canvas.width/2-bw/2, by=canvas.height-38;
+    ctx.fillStyle='rgba(0,0,0,0.75)'; ctx.fillRect(bx-8, by-20, bw+16, 30);
+    ctx.fillStyle='#333'; ctx.fillRect(bx, by-14, bw, 10);
+    const ratio=boss.hp/boss.maxHp;
+    ctx.fillStyle=ratio>0.5?'#c44':'#f80'; ctx.fillRect(bx, by-14, bw*ratio, 10);
+    ctx.fillStyle='#FFD700'; ctx.font='bold 12px monospace'; ctx.textAlign='center';
+    ctx.fillText('BOSS  '+boss.hp+' / '+boss.maxHp+' PV', canvas.width/2, by+1);
+    ctx.textAlign='left';
+  }
+
   if (state.room===2 && !roomStates[2].fairyUsed) {
     const bob=Math.sin(Date.now()/400)*4;
     ctx.drawImage(images.fairy, 6*TILE, 5*TILE-bob, TILE, TILE);
@@ -523,6 +594,7 @@ function draw() {
     +' | Cle: '+(state.hasKey?'✓ oui':'non (salle 3)')
     +' | Salle 1: '+(roomEnemiesAllDead(0)?'libre':'slime vivant')
     +' | Salle 2: '+(r1dead?'libre':roomStates[1].enemies.filter(e=>e.alive).length+' slimes')
+    +' | Boss: '+(roomStates[2].bossDefeated?'✓ vaincu':'vivant')
     +' | Sortie: '+(!r1dead?'fermee (slimes)':!state.hasKey?'fermee (cle)':'ouverte');
 }
 
